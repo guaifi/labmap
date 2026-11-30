@@ -73,7 +73,9 @@ log: []                      # change log; written by the page, leave it as it i
   `hub`, `bus` (bus or coupler), `other`. The first type decides the map column.
 - Optional: `model`, `serial`, `project`, `owner`, `location`, `notes`,
   `admin` (URL, `{ip}` is replaced by the device's first address),
-  `expectedPower`: `pdu`, `dc`, `ups`, `wall`, `none`.
+  `expectedPower`: `pdu`, `dc`, `ups`, `wall`, `none`,
+  `mapSide`: `computers` or `devices`, the map column when the automatic one is wrong
+  (computers: type `pc`, or a hub or USB adapter plugged into it; the rest are devices).
 - Adapters, hubs and bus couplers are crossed by routes (a serial console through a
   USB adapter and a hub ends on the server). An adapter with three or more ports uses
   its first port as the common one; a hub leaves by ports named `up…`; a bus coupler

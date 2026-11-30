@@ -50,6 +50,7 @@
      vlans    { NAME: { id, subnet:"10.20.10.0/24", gateway, dns, dhcp?:"a-b, c-d", scope:"it"|"local", notes } }
      devices  { NAME: { types:[..], model, serial, project, owner, location, notes,
                 admin:"http://{ip}", expectedPower:"pdu"|"dc"|"ups"|"wall"|"none",
+                mapSide:"computers"|"devices" (optional; map column by hand),
                 ports:[ { name, kind, virtual?, ip?, mac?, vlan?, vlans?:[..], services?, notes? } ] } }
               vlan = access (untagged) VLAN; vlans = tagged VLANs on a trunk port.
               NAME = physical label = hostname; no ":" allowed. kind = key of portTypes.
@@ -130,17 +131,24 @@
      Persistence and lock ................ section 12 (NET) and server.py
 
    7. DESIGN DECISIONS
-   · Map in five columns (MAP_COLS), left to right: Power (wall sockets, UPS,
+   · Map in six columns (MAP_COLS), left to right: Power (wall sockets, UPS,
      strips, PDUs, relay boards), Supplies (bench supplies, distribution boxes),
-     Devices (DUTs, boards, PCs, instruments; grouped by project in bands),
-     Adapters (pass-through devices: serial and USB adapters, hubs, couplers),
-     Network (routers, switches, APs, servers, radio hubs). Devices are stacked
-     first; the other columns are placed at the barycentre of their peers. Then
-     a few rounds reorder the devices inside each project band by where their
-     peers are (all, network, adapters or power) and keep the order with fewest
-     crossings (mapCrossings). Columns spread to the width of the screen. The
+     Computers (PCs and whatever a hub or USB adapter is plugged into, isComputer;
+     their hubs and adapters chained on their right, up to three deep), Devices
+     (DUTs, boards, instruments; grouped by project in bands; what is plugged into
+     them stuck on their left), Adapters (only the pass-through devices that are not
+     chained: hubs on a server, couplers), Network (routers, switches, APs,
+     servers, radio hubs). Devices are stacked first; the other columns are placed
+     at the barycentre of their peers. Then a few rounds reorder the devices inside
+     each project band by where their peers are (all, network, computers and
+     adapters, or power) and keep the order with fewest crossings (mapCrossings).
+     A chained box takes its row's height in the device it hangs from; cables
+     leave past the chained boxes straight before they curve; power into a chained
+     box comes in on its other side, behind the device it hangs from. Box widths
+     follow their text; the wide gap is between computers and devices, then before
+     the network; a map a little too wide is shrunk rather than scrolled. The
      layout is cached until the data, layers, project or width change.
-     Cables that jump three or more columns are drawn faint until selected.
+     Cables that jump four or more columns are drawn faint until selected.
      Cable id tags (selected cables only) are tried along the curve and put
      where they cover no other tag or box (placeTags).
    · Device sheet "Connect" (connectHtml): admin page, each address with its VLAN,
@@ -378,6 +386,7 @@ const TYPES = {
 };
 const typeLabel = t => (TYPES[t] ? TYPES[t].label : t);
 const EXP = { pdu: 'PDU', dc: 'DC supply', ups: 'UPS', wall: 'wall or strip', none: 'none' };
+const MAPSIDE = { computers: 'Computers', devices: 'Devices (DUT)' };
 
 /* Shortcuts of the connection wizard. a and b filter candidate devices and ports:
    layer (port layer), dir (power direction), types / notTypes (device type), noUp
@@ -424,6 +433,7 @@ function normalize(st) {
     }
     for (const k of ['model', 'serial', 'project', 'owner', 'location', 'notes', 'admin']) d[k] = d[k] == null ? '' : String(d[k]);
     d.expectedPower = EXP[d.expectedPower] ? d.expectedPower : 'none';
+    if (!MAPSIDE[d.mapSide]) delete d.mapSide;                         // map column by hand; none: decided from the cables
   }
   for (const l of st.links) { l.id = String(l.id || ''); l.a = String(l.a); l.b = String(l.b); l.type = LAYERS[l.type] ? l.type : 'other'; l.notes = l.notes == null ? '' : String(l.notes); if (l.labeled === true) l.labeled = true; else delete l.labeled; }
   for (const v of Object.keys(st.vlans)) if (!isObj(st.vlans[v])) st.vlans[v] = {};
@@ -1075,6 +1085,7 @@ function toYaml(st, noDate) {
     L.push('    types: ' + yamlVal(d.types));
     for (const k of ['model', 'serial', 'project', 'owner', 'location', 'notes', 'admin']) if (d[k]) L.push('    ' + k + ': ' + yamlStr(d[k]));
     if (d.expectedPower && d.expectedPower !== 'none') L.push('    expectedPower: ' + yamlStr(d.expectedPower));
+    if (d.mapSide) L.push('    mapSide: ' + yamlStr(d.mapSide));
     if (d.ports.length) { L.push('    ports:'); for (const p of d.ports) L.push('      - ' + yamlFlow(p, ['name', 'kind', 'virtual', 'ip', 'mac', 'vlan', 'vlans', 'services', 'notes'])); }
     else L.push('    ports: []');
   }
@@ -1428,7 +1439,7 @@ function undo() { if (!UNDO) return; const u = UNDO; if (replaceState(normalize(
 /* ---------------------------------------------------------------------------
    13. UI state (the only thing that does not live in S) and shared pieces
    --------------------------------------------------------------------------- */
-const MAP = { W: 164, HEAD: 36, ROW: 15, GAPY: 10, BAND: 24, COLGAP: 72, PADX: 48, TOP: 24 };
+const MAP = { MAINGAP: 140, NETGAP: 90, MINGAP: 28, DGAP: 10, DHEAD: 20, W: 164, HEAD: 36, ROW: 15, GAPY: 10, BAND: 24, COLGAP: 56, PADX: 28, TOP: 24 };
 const UI = { view: 'phys', pend: null, tab: 'map', layers: {}, project: '', q: '', fit: false, zoom: 1, sel: null, selLink: null, vlan: '', ipBlock: null, dq: '', dtype: '', cq: '', clayer: '', logN: 40, lastWho: '', center: null, user: '' };
 for (const k of LAYER_KEYS) UI.layers[k] = true;
 let LAYOUT = null;      // last map layout (to centre on a device)
@@ -1533,12 +1544,25 @@ function renderMapTab() {
 /* Map column of a device, by role:
    0 power infrastructure (wall, UPS, strips, PDUs, relay boards)
    1 supplies and power distribution (bench supplies, boxes that only pass power on)
-   2 devices, grouped by project
-   3 adapters, hubs and bus couplers
+   2 devices (drawn in two columns on the map: computers and DUT, see layout())
+   3 adapters, hubs and bus couplers (on the map, chained to the device they are
+     plugged into when they can be: hubs by up, adapters by USB first)
    4 network infrastructure (switches, routers, access points, servers, radio hubs)
    Power flows left to right into the devices; data flows right from them. */
 const POWER_INFRA = ['wall', 'ups', 'strip', 'pdu', 'relay'], NET_INFRA = ['router', 'switch', 'ap', 'server', 'radiohub'];
-const MAP_COLS = ['Power', 'Supplies', 'Devices', 'Adapters', 'Network'];
+const MAP_COLS = ['Power', 'Supplies', 'Computers', 'Devices', 'Adapters', 'Network'];
+/* Computers: type pc, something's USB plugged into it (a hub's up, an adapter's USB), or
+   set by hand (mapSide). The other devices are drawn as the devices they work on (DUT). */
+function isComputer(n) {
+  const d = S.devices[n];
+  if (d.mapSide) return d.mapSide === 'computers';
+  if (d.types.includes('pc')) return true;
+  for (const p of d.ports) for (const l of linksOf(n + ':' + p.name)) {
+    const [on, op] = splitRef(l.a === n + ':' + p.name ? l.b : l.a), o = S.devices[on], q = o && o.ports.find(x => x.name === op);
+    if (q && ((o.types.includes('hub') && /^up/i.test(op)) || (passMode(on) === TYPES.adapter.pass && layerOf(q.kind) === 'usb'))) return true;
+  }
+  return false;
+}
 function mapCol(n) {
   const d = S.devices[n], t = d.types;
   if (t.some(x => POWER_INFRA.includes(x))) return 0;
@@ -1568,21 +1592,22 @@ function pendOk(a, b) {
 }
 /* Side of a free port: towards the column it usually connects to. */
 function freeSide(col, kind) {
-  const lay = layerOf(kind), t = lay === 'power' ? (powerDir(kind) === 'out' ? 2 : 0) : lay === 'net' ? 4 : 3;
-  return t > col ? 1 : t < col ? -1 : col >= 3 ? -1 : 1;
+  const lay = layerOf(kind), t = lay === 'power' ? (powerDir(kind) === 'out' ? 3 : 0) : lay === 'net' ? 5 : col === 3 ? 2 : 3;
+  return t > col ? 1 : t < col ? -1 : col >= 4 ? -1 : 1;
 }
 /* The layout is kept while nothing it depends on changes (a tap only changes the
-   selection). gap: space between columns, wider on wide screens. */
+   selection). avail: the width to fill (0: the narrowest); the space between columns grows
+   with it on wide screens. */
 let MAPCACHE = null;
-function buildMap(gap) {
-  gap = Math.max(MAP.COLGAP, Math.round(gap || MAP.COLGAP));
-  const ck = [JSON.stringify(UI.layers), UI.project, gap, NET.editing].join('|');
+function buildMap(avail) {
+  avail = Math.round(avail || 0);
+  const ck = [JSON.stringify(UI.layers), UI.project, avail, NET.editing].join('|');
   if (MAPCACHE && MAPCACHE.ix === IX && MAPCACHE.k === ck) return MAPCACHE.L;
-  const L = layout(gap);
+  const L = layout(avail);
   MAPCACHE = { ix: IX, k: ck, L };
   return L;
 }
-function layout(gap) {
+function layout(avail) {
   const M = MAP, all = IX.names;
   /* 1. which devices and cables are visible */
   let vis = new Set(all), coreLinks = null;
@@ -1599,18 +1624,87 @@ function layout(gap) {
   }
   /* 2. boxes: one row per port with a visible cable */
   const box = new Map();
-  for (const n of vis) box.set(n, { n, d: S.devices[n], rows: new Map(), col: 0, x: 0, y: 0, h: 0 });
+  for (const n of vis) box.set(n, { n, d: S.devices[n], rows: new Map(), col: 0, role: mapCol(n), x: 0, y: 0, h: 0, w: M.W, depth: 0, dir: 0 });
   for (const k of links) for (const e of ['a', 'b']) { const [dn, pn] = splitRef(k[e]); const b = box.get(dn); if (!b.rows.has(pn)) b.rows.set(pn, { pn, links: [], y: 0, side: 1 }); b.rows.get(pn).links.push(k); }
   /* edit mode: every physical port of a visible layer, so a cable can start or end on any of them */
   if (NET.editing) for (const b of box.values()) b.d.ports.forEach((p, i) => { if (!p.virtual && !b.rows.has(p.name) && UI.layers[layerOf(p.kind)]) b.rows.set(p.name, { pn: p.name, links: [], y: 0, side: 1, free: true, kind: p.kind, i }); });
-  for (const b of box.values()) b.h = M.HEAD + b.rows.size * M.ROW + (b.rows.size ? 6 : 0);
-  /* 3. columns by role; devices stacked by project, everything else level with what it connects */
-  for (const b of box.values()) b.col = mapCol(b.n);
-  const colX = c => M.PADX + c * (M.W + gap);
-  const peers = b => { const o = []; for (const r of b.rows.values()) for (const k of r.links) for (const e of ['a', 'b']) { const dn = refDev(k[e]); if (dn !== b.n) o.push(box.get(dn)); } return o; };
-  /* devices stacked by project (bands); the order inside a band is refined below */
+  const other = (k, n) => (refDev(k.a) === n ? k.b : k.a), at = (k, n) => box.get(refDev(other(k, n)));
+  /* 3. columns. Devices are split in computers (their hubs and adapters chained on their
+     right: PC, hub, adapter) and the devices they work on (DUT), with what is plugged
+     into a DUT stuck on its left; the cables cross from one to the other. */
+  for (const b of box.values()) b.col = b.role < 2 ? b.role : b.role === 2 ? (isComputer(b.n) ? 2 : 3) : b.role + 1;
+  const docks = new Map(), up = p => /^up/i.test(p.name);
+  const dockOn = (b, hp) => {                                         // b plugged by its port hp: onto the device or chained box at the other end?
+    const r = b.rows.get(hp.name);
+    if (!r || r.links.length !== 1) return false;
+    const ref = other(r.links[0], b.n), h = box.get(refDev(ref));
+    if (!h || h === b || h.rows.get(splitRef(ref)[1]).links.length !== 1) return false;
+    const hub = b.d.types.includes('hub');
+    if (h.col === 2 ? h.depth >= 3 || (h.depth && !h.d.types.includes('hub')) : h.col !== 3 || hub || h.depth) return false;      // computers: chains up to 3 deep through hubs; DUT: one adapter
+    b.dock = { host: h.n, row: hp.name, at: splitRef(ref)[1] }; b.dir = h.col === 2 ? 1 : -1; b.depth = h.depth + 1; b.col = h.col;
+    r.links[0].dock = b;
+    push(docks, h.n, b);
+    return true;
+  };
+  for (let pass = 0; pass < 3; pass++) for (const b of [...box.values()].sort((p, q) => natCmp(p.n, q.n))) {      // hubs first, so adapters find them
+    if (b.dock || b.role !== 3 || (pass === 0) !== b.d.types.includes('hub')) continue;
+    const ps = b.d.ports.filter(p => !p.virtual && b.rows.has(p.name));
+    if (b.d.types.includes('hub')) { const u = ps.find(up); if (u) dockOn(b, u); continue; }
+    if (passMode(b.n) !== TYPES.adapter.pass) continue;
+    for (const hp of ps.filter(p => layerOf(p.kind) === 'usb').concat(ps.filter(p => layerOf(p.kind) !== 'usb'))) if (dockOn(b, hp)) break;      // by USB first
+  }
+  /* heights: chained boxes from the deepest, then the device they hang from; a port with
+     something stuck on it leaves room for it */
+  const rowsH = b => [...b.rows.values()].filter(r => !(b.dock && r.pn === b.dock.row)).reduce((t, r) => t + (r.pre || 0) + (r.hgt || M.ROW), 0);
+  /* widths: as wide as the longest text in the column (power and supplies alike; chained
+     boxes all alike), within limits; the room left goes to the cables */
+  const need = b => {
+    const t0 = b.d.types[0], ip = firstIp(b.d);
+    let w = Math.min(20, b.n.length) * (b.dock ? 7.3 : 7.9) + 18;
+    if (!b.dock) w = Math.max(w, (((TYPES[t0] && TYPES[t0].tag) || t0) + (ip ? ' · ' + ip : '')).length * 6 + 20);
+    for (const r of b.rows.values()) { if (b.dock && r.pn === b.dock.row) continue; w = Math.max(w, Math.min(19, r.pn.length) * 6.3 + 20); }
+    return w;
+  };
+  const fit = (bs, lo, hi) => Math.round(Math.max(lo, Math.min(hi, Math.max(0, ...bs.map(need)))));
+  const colOf = c => [...box.values()].filter(b => b.col === c && !b.dock);
+  const bw = [fit(colOf(0).concat(colOf(1)), 104, M.W), 0, fit(colOf(2), 104, M.W), fit(colOf(3), 120, 172), fit(colOf(4), 104, M.W), fit(colOf(5), 104, M.W)], DW = fit([...box.values()].filter(b => b.dock), 84, 124);
+  bw[1] = bw[0];
+  for (const b of box.values()) b.w = b.dock ? DW : bw[b.col];
+  for (const b of [...box.values()].sort((p, q) => q.depth - p.depth)) {
+    for (const a of docks.get(b.n) || []) Object.assign(b.rows.get(a.dock.at), { hgt: Math.max(M.ROW, a.h + 5), pre: 4 });
+    if (b.dock) { b.h = M.DHEAD + rowsH(b) + (b.rows.size > 1 ? 4 : 0); }
+    else b.h = M.HEAD + rowsH(b) + (b.rows.size ? 6 : 0);
+  }
+  const deep = c => Math.max(0, ...[...box.values()].filter(b => b.col === c).map(b => b.depth)), ext = d => d * (M.DGAP + DW);
+  const cw = [bw[0], bw[1], bw[2] + ext(deep(2)), bw[3] + ext(deep(3)), colOf(4).length ? bw[4] : 0, bw[5]];
+  /* the space between columns: most cables go from the computers to the devices, so that
+     gap is the wide one (room for them to turn apart); the others stay narrow. On a wide
+     screen the extra width goes mostly to it. */
+  const used = [0, 1, 2, 3, 4, 5].filter(c => cw[c]), bounds = used.slice(1).map((c, i) => ({ c, main: used[i] === 2 && c === 3 }));
+  if (!bounds.some(g => g.main)) for (const g of bounds) g.main = g.c === 3 || g.c === 4;      // no computers: devices to adapters
+  for (const g of bounds) { g.net = !g.main && g.c >= 4 && used[used.indexOf(g.c) - 1] >= 3; g.min = g.main ? M.MAINGAP : g.net ? M.NETGAP : M.MINGAP; g.wt = g.main ? 3 : g.net ? 2 : 1; g.w = g.main || g.net ? g.min : M.COLGAP; }      // the devices' cables to the network need room too
+  if (avail) {
+    const spare = avail - 2 * M.PADX - used.reduce((t, c) => t + cw[c], 0) - bounds.reduce((t, g) => t + g.w, 0), wts = bounds.reduce((t, g) => t + g.wt, 0);
+    for (const g of bounds) g.w = Math.round(Math.max(g.min, Math.min(g.min * 3, g.w + spare * g.wt / wts)));      // too narrow a screen: the map is shrunk, not these
+  }
+  const gapBefore = new Map(bounds.map(g => [g.c, g.w]));
+  const colX = c => { let x = M.PADX; for (const [i, u] of used.entries()) { if (u >= c) break; x += cw[u] + (gapBefore.get(used[i + 1]) || 0); } return x; };
+  const boxX = c => colX(c) + (c === 3 ? ext(deep(3)) : 0);           // DUT: room on their left for what is stuck on them
+  /* cables leave a column with chained boxes straight, past them, then curve */
+  const strip = (c, sd) => (c === 2 && sd > 0 && deep(2) ? colX(2) + cw[2] + 8 : c === 3 && sd < 0 && deep(3) ? colX(3) - 8 : null);
+  const lead = (c, sd, x) => { const t = strip(c, sd); return t != null && (sd > 0 ? x < t : x > t) ? t : x; };
+  const peers = b => {
+    const o = [];
+    for (const r of b.rows.values()) for (const k of r.links) { const x = at(k, b.n); if (x && x !== b && !(x.dock && x.dock.host === b.n)) o.push(x); }
+    for (const a of docks.get(b.n) || []) for (const x of peers(a)) if (x !== b) o.push(x);      // a device pulls towards what its chain connects to
+    return o;
+  };
+  const chain = (b, f) => { for (const a of docks.get(b.n) || []) { f(a); chain(a, f); } };
+  /* the main column (DUT, or computers if there are none) stacked by project (bands); the
+     order inside a band is refined below */
+  const P = [...box.values()].some(b => b.col === 3 && !b.dock) ? 3 : 2;
   const groups = new Map();
-  for (const b of box.values()) if (b.col === 2) push(groups, b.d.project || '', b);
+  for (const b of box.values()) if (b.col === P && !b.dock) push(groups, b.d.project || '', b);
   const gkeys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || natCmp(a, b));
   for (const g of gkeys) groups.get(g).sort((p, q) => natCmp(p.n, q.n));
   let bands = [];
@@ -1620,47 +1714,64 @@ function layout(gap) {
     for (const g of gkeys) {
       const y0 = y;
       y += M.BAND;
-      for (const b of groups.get(g)) { b.x = colX(2); b.y = y; y += b.h + M.GAPY; }
-      bands.push({ g, x: colX(2) - 6, y: y0, w: M.W + 12, h: y - y0 - M.GAPY + 7 });
+      for (const b of groups.get(g)) { b.x = boxX(P); b.y = y; y += b.h + M.GAPY; chain(b, a => { a.y = b.y; }); }      // chained boxes: exactly, once the rows are known
+      bands.push({ g, x: colX(P) - 6, y: y0, w: cw[P] + 12, h: y - y0 - M.GAPY + 7 });
       y += 14;
     }
   };
   /* the other columns: each box at the barycentre of its peers, nearest columns first */
   const others = () => {
-    const placed = new Set([...box.values()].filter(b => b.col === 2));
-    for (const c of [1, 3, 0, 4]) {
-      const bs = [...box.values()].filter(b => b.col === c), want = new Map();
+    const placed = new Set([...box.values()].filter(b => b.col === P));
+    for (const c of [P === 3 ? 2 : 3, 4, 1, 0, 5]) {
+      const bs = [...box.values()].filter(b => b.col === c && !b.dock), want = new Map();
       for (const b of bs) { const ys = peers(b).filter(o => placed.has(o)).map(o => o.y + o.h / 2); if (ys.length) want.set(b, avg(ys)); }
       for (let pass = 0; pass < 3; pass++) for (const b of bs) if (!want.has(b)) { const ys = peers(b).filter(o => want.has(o)).map(o => want.get(o)); if (ys.length) want.set(b, avg(ys)); }
       bs.sort((p, q) => (want.has(p) ? want.get(p) : 1e9) - (want.has(q) ? want.get(q) : 1e9) || natCmp(p.n, q.n));
       let y = M.TOP + M.BAND;
-      for (const b of bs) { b.x = colX(c); b.y = want.has(b) ? Math.max(y, Math.round(want.get(b) - b.h / 2)) : y; y = b.y + b.h + M.GAPY; placed.add(b); }
+      for (const b of bs) { b.x = boxX(c); b.y = want.has(b) ? Math.max(y, Math.round(want.get(b) - b.h / 2)) : y; y = b.y + b.h + M.GAPY; placed.add(b); chain(b, a => { a.y = b.y; placed.add(a); }); }
     }
   };
-  /* rows ordered by where the other end is, and the exit side of each cable;
-     same column: outer columns bulge outwards, inner ones towards the devices, devices by layer */
-  const sideFor = (b, o, k) => (o.col > b.col ? 1 : o.col < b.col ? -1 : b.col === 0 || b.col === 3 ? -1 : b.col === 4 || b.col === 1 ? 1 : k.type === 'power' ? -1 : 1);
+  /* rows ordered by where the other end is, and the exit side of each cable. A chained
+     box and the port it is stuck on face the way the chain grows. Same column: power on
+     the left, the rest on the right; adapters left (towards the devices), network right. */
+  const sideFor = (b, o, k) => (b.dock ? (k.type === 'power' && !k.dock ? -b.dir : b.dir) : k.dock ? k.dock.dir : o.col > b.col ? 1 : o.col < b.col ? -1 : b.col === 0 || b.col === 4 ? -1 : k.type === 'power' && (b.col === 2 || b.col === 3) ? -1 : 1);
   const rowsAndCables = () => {
-    for (const b of box.values()) {
-      const rows = [...b.rows.values()], me = pn => b.n + ':' + pn;
+    /* twice: first by where the box at the other end is, then by the very port there (a
+       chain is placed only once the rows of the device it hangs from are known) */
+    for (let pass = 0; pass < 2; pass++) for (const b of [...box.values()].sort((p, q) => p.depth - q.depth)) {      // the chain after the device it hangs from
+      const rows = [...b.rows.values()].filter(r => !(b.dock && r.pn === b.dock.row));
       for (const r of rows) {
-        if (!r.links.length) { r.peerY = 1e9 + r.i; r.side = freeSide(b.col, r.kind); continue; }      // free ports last, in port order
-        const k = r.links[0], o = box.get(refDev(k.a === me(r.pn) ? k.b : k.a)); r.peerY = o.y + o.h / 2; r.side = sideFor(b, o, k);
+        if (!r.links.length) { r.peerY = 1e9 + r.i; r.side = b.dock ? (layerOf(r.kind) === 'power' ? -b.dir : b.dir) : freeSide(b.col, r.kind); continue; }      // free ports last, in port order
+        const k = r.links[0], o = at(k, b.n), pr = pass && o.rows.get(splitRef(other(k, b.n))[1]);
+        r.peerY = pr ? pr.y : o.y + o.h / 2; r.side = sideFor(b, o, k);
       }
       rows.sort((p, q) => p.peerY - q.peerY || natCmp(p.pn, q.pn));
-      rows.forEach((r, i) => { r.y = b.y + M.HEAD + i * M.ROW + M.ROW / 2 + 2; });
+      let t = 0, top = M.HEAD;
+      if (b.dock) {
+        const H = box.get(b.dock.host), hy = H.rows.get(b.dock.at).y;
+        b.x = b.dir > 0 ? H.x + H.w + M.DGAP : H.x - M.DGAP - b.w; b.y = Math.round(hy - M.DHEAD / 2); top = M.DHEAD;
+        b.rows.get(b.dock.row).y = hy;
+      }
+      for (const r of rows) { t += r.pre || 0; r.y = b.y + top + t + M.ROW / 2 + 2; t += r.hgt || M.ROW; }
       b.rowList = rows;
     }
     for (const k of links) {
       const [an, ap] = splitRef(k.a), [bn, bp] = splitRef(k.b), A = box.get(an), B = box.get(bn);
+      if (k.dock) {                                                   // device port to the box stuck on it: a short straight piece
+        const a = k.dock, H = box.get(a.dock.host), y = H.rows.get(a.dock.at).y, x1 = a.dir > 0 ? H.x + H.w : H.x, x2 = a.dir > 0 ? a.x : a.x + a.w;
+        Object.assign(k, { d: `M${x1} ${y}H${x2}`, bz: [x1, y, x1, y, x2, y, x2, y], devs: [an, bn], far: false, ends: [a.col, y, a.col, y] });
+        continue;
+      }
       const sa = sideFor(A, B, k), sb = sideFor(B, A, k);
-      const x1 = sa > 0 ? A.x + M.W : A.x, y1 = A.rows.get(ap).y, x2 = sb > 0 ? B.x + M.W : B.x, y2 = B.rows.get(bp).y;
-      const dx = A.col === B.col ? 16 + Math.min(48, Math.abs(y2 - y1) * 0.1) : Math.max(28, Math.abs(x2 - x1) * 0.45);
-      const c1 = Math.round(x1 + sa * dx), c2 = Math.round(x2 + sb * dx);
-      k.d = `M${x1} ${y1}C${c1} ${y1} ${c2} ${y2} ${x2} ${y2}`;
-      k.bz = [x1, y1, c1, y1, c2, y2, x2, y2];
+      const x1 = sa > 0 ? A.x + A.w : A.x, y1 = A.rows.get(ap).y, x2 = sb > 0 ? B.x + B.w : B.x, y2 = B.rows.get(bp).y;
+      const p1 = lead(A.col, sa, x1), p2 = lead(B.col, sb, x2);
+      const dx = A.col === B.col ? 16 + Math.min(48, Math.abs(y2 - y1) * 0.1) : Math.max(28, Math.abs(p2 - p1) * 0.45);
+      let c1 = Math.round(p1 + sa * dx), c2 = Math.round(p2 + sb * dx);
+      if (A.col === B.col && sa === sb) c1 = c2 = Math.round((sa > 0 ? Math.max(p1, p2) : Math.min(p1, p2)) + sa * dx);      // a loop clears the wider of the two
+      k.d = `M${x1} ${y1}${p1 !== x1 ? `H${p1}` : ''}C${c1} ${y1} ${c2} ${y2} ${p2} ${y2}${p2 !== x2 ? `H${x2}` : ''}`;
+      k.bz = [p1, y1, c1, y1, c2, y2, p2, y2];
       k.devs = [an, bn];
-      k.far = Math.abs(A.col - B.col) >= 3;
+      k.far = Math.abs(A.col - B.col) >= 4;
       k.ends = A.col <= B.col ? [A.col, y1, B.col, y2] : [B.col, y2, A.col, y1];
     }
   };
@@ -1669,7 +1780,7 @@ function layout(gap) {
      again; the order with fewest crossings wins (ties: the earlier one) */
   stack(); others(); rowsAndCables();
   let best = { n: mapCrossings({ links }), order: gkeys.map(g => groups.get(g).slice()) };
-  const KEYS = [c => c !== 2, c => c === 4, c => c === 3, c => c === 0 || c === 1];
+  const KEYS = [c => c !== P, c => c === 5, c => c === 2 || c === 4, c => c === 0 || c === 1];
   for (let it = 0; it < 4 && best.n > 0; it++) {
     const start = gkeys.map(g => groups.get(g).slice()), ys = new Map();
     for (const b of box.values()) ys.set(b, b.y + b.h / 2);
@@ -1693,52 +1804,75 @@ function layout(gap) {
   stack(); others(); rowsAndCables();
   let H = 60;
   for (const b of box.values()) H = Math.max(H, b.y + b.h + 16);
-  const W = M.PADX * 2 + 5 * M.W + 4 * gap;
+  const W = colX(5) + cw[5] + M.PADX;
   /* bundles: cables of one layer from consecutive ports of one device to consecutive
-     ports of another (same or reverse order) are drawn as one thick cable */
+     ports of another are drawn as one thick cable */
   const bundles = [];
   {
-    const idx = (dn, pn) => S.devices[dn].ports.findIndex(p => p.name === pn), groups = new Map();
+    const idx = (dn, pn) => S.devices[dn].ports.filter(p => { const r = box.get(dn).rows.get(p.name); return r && r.links.length; }).findIndex(p => p.name === pn), groups = new Map();      // consecutive among the ports with a cable
     for (const k of links) {
       const [an, ap] = splitRef(k.a), [bn, bp] = splitRef(k.b);
-      if (an === bn) continue;
+      if (an === bn || k.dock) continue;
       const e = natCmp(an, bn) <= 0 ? { k, d1: an, p1: ap, d2: bn, p2: bp } : { k, d1: bn, p1: bp, d2: an, p2: ap };
       e.i1 = idx(e.d1, e.p1); e.i2 = idx(e.d2, e.p2);
       push(groups, e.d1 + '|' + e.d2 + '|' + k.type, e);
     }
     const make = run => {
       const A = box.get(run[0].d1), B = box.get(run[0].d2), k0 = run[0].k, sa = sideFor(A, B, k0), sb = sideFor(B, A, k0);
-      const xa = sa > 0 ? A.x + M.W : A.x, xb = sb > 0 ? B.x + M.W : B.x, ya = run.map(e => A.rows.get(e.p1).y), yb = run.map(e => B.rows.get(e.p2).y);
+      const xa = sa > 0 ? A.x + A.w : A.x, xb = sb > 0 ? B.x + B.w : B.x, ya = run.map(e => A.rows.get(e.p1).y), yb = run.map(e => B.rows.get(e.p2).y);
       const x1 = xa + sa * 14, y1 = Math.round(avg(ya)), x2 = xb + sb * 14, y2 = Math.round(avg(yb));
-      const dx = A.col === B.col ? 24 + Math.min(48, Math.abs(y2 - y1) * 0.1) : Math.max(28, Math.abs(x2 - x1) * 0.45), c1 = Math.round(x1 + sa * dx), c2 = Math.round(x2 + sb * dx);
+      const p1 = lead(A.col, sa, x1), p2 = lead(B.col, sb, x2), l1 = p1 !== x1, l2 = p2 !== x2;      // straight past the chained boxes, as single cables
+      const dx = A.col === B.col ? 24 + Math.min(48, Math.abs(y2 - y1) * 0.1) : Math.max(28, Math.abs(p2 - p1) * 0.45);
+      let c1 = Math.round(p1 + sa * dx), c2 = Math.round(p2 + sb * dx);
+      if (A.col === B.col && sa === sb) c1 = c2 = Math.round((sa > 0 ? Math.max(p1, p2) : Math.min(p1, p2)) + sa * dx);
       const fan = (x, y, xe, ye, sd) => `M${x} ${y}C${x + sd * 8} ${y} ${xe - sd * 6} ${ye} ${xe} ${ye}`;
-      const bu = { links: run.map(e => e.k), n: run.length, type: k0.type, devs: [run[0].d1, run[0].d2], far: Math.abs(A.col - B.col) >= 3,
-        d: `M${x1} ${y1}C${c1} ${y1} ${c2} ${y2} ${x2} ${y2}`, bz: [x1, y1, c1, y1, c2, y2, x2, y2], fans: ya.map(y => fan(xa, y, x1, y1, sa)).concat(yb.map(y => fan(xb, y, x2, y2, sb))),
-        label: run[0].d1 + ':' + run[0].p1 + '…' + run[run.length - 1].p1 + ' ↔ ' + run[0].d2 + ':' + run[0].p2 + '…' + run[run.length - 1].p2 };
+      const bu = { links: run.map(e => e.k), n: run.length, type: k0.type, devs: [run[0].d1, run[0].d2], far: Math.abs(A.col - B.col) >= 4,
+        d: `M${x1} ${y1}${l1 ? `H${p1}` : ''}C${c1} ${y1} ${c2} ${y2} ${p2} ${y2}${l2 ? `H${x2}` : ''}`, bz: [p1, y1, c1, y1, c2, y2, p2, y2], fans: ya.map(y => fan(xa, y, x1, y1, sa)).concat(yb.map(y => fan(xb, y, x2, y2, sb))),
+        label: run.every((e, i) => !i || Math.abs(e.i2 - run[i - 1].i2) === 1) ? run[0].d1 + ':' + run[0].p1 + '…' + run[run.length - 1].p1 + ' ↔ ' + run[0].d2 + ':' + run[0].p2 + '…' + run[run.length - 1].p2
+          : run[0].d1 + ' ↔ ' + run[0].d2 + ': ' + run.map(e => e.p1 + '→' + e.p2).join(', ') };
       for (const e of run) e.k.bundle = bu;
       bundles.push(bu);
     };
+    /* consecutive ports on one side going to consecutive ports on the other, in any order
+       (a bus cabled crossed is still one bus; the fan-out shows the order) */
     for (const es of groups.values()) {
       if (es.length < 2) continue;
       es.sort((x, y) => x.i1 - y.i1);
-      let run = [es[0]], dir = 0;
-      for (let j = 1; j <= es.length; j++) {
-        const p = run[run.length - 1], c = es[j], d = c ? c.i2 - p.i2 : 0;
-        if (c && c.i1 === p.i1 + 1 && (d === 1 || d === -1) && (run.length === 1 || d === dir)) { if (run.length === 1) dir = d; run.push(c); continue; }
-        if (run.length >= 2) make(run);
-        run = c ? [c] : []; dir = 0;
+      for (let i = 0; i < es.length;) {
+        let j = i + 1, best = 1;
+        while (j < es.length && es[j].i1 === es[j - 1].i1 + 1) j++;
+        for (let m = 2; m <= j - i; m++) { const v = es.slice(i, i + m).map(e => e.i2); if (new Set(v).size === m && Math.max(...v) - Math.min(...v) === m - 1) best = m; }
+        if (best >= 2) make(es.slice(i, i + best));
+        i += best;
       }
     }
   }
-  return { W, H, box, links, bands, colX, bundles };
+  return { W, H, box, links, bands, colX, cw, bundles };
 }
+/* What a tap on the map lights up: the cables of the device (or the cable) and on through
+   adapters and hubs, two of them at most, as far as the device at the other end. */
+function mapPath(L, dev, linkId) {
+  const byL = new Map(L.links.map(k => [k.l, k])), ks = new Set(), devs = new Set();
+  const take = rs => { for (const r of rs) for (const h of r.hops.slice(0, 3)) { const k = byL.get(h.link); if (!k) break; ks.add(k); devs.add(refDev(h.from)); devs.add(refDev(h.to)); } };
+  if (dev) {
+    if (!onMap(L, dev)) return null;
+    devs.add(dev);
+    for (const p of S.devices[dev].ports) take(routesFrom(dev + ':' + p.name));
+  } else if (linkId) {
+    const l = S.links.find(x => x.id === linkId);
+    if (!l || !byL.has(l)) return null;
+    take(routesFrom(l.a, l)); take(routesFrom(l.b, l));
+  } else return null;
+  return { ks, devs };
+}
+const onMap = (L, n) => !!n && L.box.has(n);
 
 /* Cable id tags of the highlighted cables: tried along each curve (middle first) and put
    where they do not cover another tag or a device box; if every spot is taken, the
    least covered one. */
 function placeTags(tags, boxes) {
   const T = [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78, 0.15, 0.85], H = 16, out = [], taken = [];
-  for (const b of boxes || []) taken.push([b.x, b.y, b.x + MAP.W, b.y + b.h]);
+  for (const b of boxes || []) taken.push([b.x, b.y, b.x + (b.w || MAP.W), b.y + b.h]);
   const at = (z, t) => { const u = 1 - t; return [u * u * u * z[0] + 3 * u * u * t * z[2] + 3 * u * t * t * z[4] + t * t * t * z[6], u * u * u * z[1] + 3 * u * u * t * z[3] + 3 * u * t * t * z[5] + t * t * t * z[7]]; };
   const cover = r => taken.reduce((s, q) => s + Math.max(0, Math.min(r[2], q[2]) - Math.max(r[0], q[0])) * Math.max(0, Math.min(r[3], q[3]) - Math.max(r[1], q[1])), 0);
   for (const k of tags.slice().sort((p, q) => Math.abs(p.bz[6] - p.bz[0]) - Math.abs(q.bz[6] - q.bz[0]))) {      // short cables first: they have fewer spots
@@ -1766,47 +1900,55 @@ function mapCrossings(L) {
 /* The map as SVG text. o.scale: 0 = fit width; o.hits: search matches; o.style: CSS to
    embed (standalone export). */
 function mapSvg(o) {
-  const M = MAP, L = buildMap(o.gap), hits = o.hits || null;
-  const selOn = (UI.sel && L.box.has(UI.sel)) || UI.selLink;
+  const M = MAP, L = buildMap(o.avail), hits = o.hits || null;
+  const path = mapPath(L, UI.sel, UI.sel ? null : UI.selLink), selOn = !!path;
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" class="map${selOn ? ' has-sel' : ''}" viewBox="0 0 ${L.W} ${L.H}" ${o.scale ? `width="${Math.round(L.W * o.scale)}" height="${Math.round(L.H * o.scale)}"` : 'width="100%"'} data-act="map-bg" role="img" aria-label="Map of devices and cables">`);
   if (o.style) out.push('<style>' + o.style.replace(/</g, '&lt;') + '</style>');
   out.push(`<rect class="bg" width="${L.W}" height="${L.H}"/>`);
-  MAP_COLS.forEach((t, i) => out.push(`<rect class="colbg cb-${i}" x="${L.colX(i) - 12}" y="0" width="${M.W + 24}" height="${L.H}" rx="8"/><text class="cap" x="${L.colX(i)}" y="15">${t}</text>`));      // one faint band per column
+  MAP_COLS.forEach((t, i) => { if (L.cw[i]) out.push(`<rect class="colbg cb-${[0, 1, 2, 2, 3, 4][i]}" x="${L.colX(i) - 12}" y="0" width="${L.cw[i] + 24}" height="${L.H}" rx="8"/><text class="cap" x="${L.colX(i)}" y="15">${t}</text>`); });      // one faint band per column
   for (const b of L.bands) out.push(`<rect class="band" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/><text class="bandt" x="${b.x + 8}" y="${b.y + 15}">${esc(trunc(b.g || 'No project', 20))}</text>`);
   const tags = [];
   /* with a device or cable selected, what it is not connected to fades */
-  const near = UI.sel && L.box.has(UI.sel) ? new Set([UI.sel].concat(...L.links.filter(k => k.devs.includes(UI.sel)).map(k => k.devs))) : UI.selLink ? new Set([].concat(...L.links.filter(k => k.id === UI.selLink || (k.bundle && k.bundle.links.some(x => x.id === UI.selLink))).map(k => k.devs))) : null;
+  const near = path ? path.devs : null;
   for (const bu of L.bundles || []) {                              // a group of parallel cables: one thick line, fanned out at the ends
-    const hl = (UI.sel && bu.devs.includes(UI.sel)) || (UI.selLink && bu.links.some(k => k.id === UI.selLink)), dim = hits && !hits.has(bu.devs[0]) && !hits.has(bu.devs[1]);
+    const hl = path && bu.links.some(k => path.ks.has(k)), dim = hits && !hits.has(bu.devs[0]) && !hits.has(bu.devs[1]);
     const ids = bu.links[0].id + '…' + bu.links[bu.n - 1].id, w = Math.min(10, 2.5 + bu.n * 0.9), mid = [(bu.bz[0] + 3 * bu.bz[2] + 3 * bu.bz[4] + bu.bz[6]) / 8, (bu.bz[1] + 3 * bu.bz[3] + 3 * bu.bz[5] + bu.bz[7]) / 8];
     out.push(`<g class="lk bun ln-${bu.type}${bu.far ? ' far' : ''}${hl ? ' hl' : ''}${dim ? ' dim' : ''}" data-act="cable" data-id="${esc(bu.links[0].id)}" data-d="${esc(bu.devs.join('|'))}" data-n="${bu.n}">${o.style ? `<title>${esc(bu.n + ' cables ' + ids + ': ' + bu.label)}</title>` : ''}<path class="v bv" d="${bu.d}" style="stroke-width:${w}"/>${bu.fans.map(f => `<path class="v fan" d="${f}"/>`).join('')}<path class="hit" d="${bu.d}"/>${hl ? '' : `<text class="bnum" x="${Math.round(mid[0])}" y="${Math.round(mid[1]) - w / 2 - 3}" text-anchor="middle">×${bu.n}</text>`}</g>`);
     if (hl) tags.push({ id: ids, bz: bu.bz, l: { labeled: bu.links.every(k => k.l.labeled) } });
   }
   for (const k of L.links) {
     if (k.bundle) continue;
-    const hl = (UI.sel && k.devs.includes(UI.sel)) || (UI.selLink && k.id === UI.selLink);
+    const hl = path && path.ks.has(k);
     const dim = hits && !hits.has(k.devs[0]) && !hits.has(k.devs[1]);
     out.push(`<g class="lk ln-${k.type}${k.far ? ' far' : ''}${hl ? ' hl' : ''}${dim ? ' dim' : ''}" data-act="cable" data-id="${esc(k.id)}" data-d="${esc(k.devs.join('|'))}">${o.style ? `<title>${esc(k.id + ': ' + k.a + ' ↔ ' + k.b)}</title>` : ''}<path class="v" d="${k.d}"/><path class="hit" d="${k.d}"/></g>`);
-    if (hl && k.id) tags.push(k);
+    if (hl && k.id && !k.dock) tags.push(k);      // the short piece into a stuck adapter: no room for a tag
   }
   for (const b of L.box.values()) {
-    const d = b.d, t0 = d.types[0], ip = firstIp(d), iss = IX.issueDev.get(b.n);
-    const cls = ['dev', b.col === 0 || b.col === 4 ? 'infra' : '', b.col === 3 ? 'pass' : '', UI.sel === b.n ? 'sel' : '', near && !near.has(b.n) ? 'unrel' : '', hits ? (hits.has(b.n) ? 'hitq' : 'dim') : ''].filter(Boolean).join(' ');
-    out.push(`<g class="${cls}" data-act="dev" data-dev="${esc(b.n)}" data-col="${b.col}" data-map="1" transform="translate(${b.x} ${b.y})">${o.style ? `<title>${esc(b.n + ' · ' + d.types.map(typeLabel).join(', ') + (ip ? ' · ' + ip : ''))}</title>` : ''}<rect class="bx" width="${M.W}" height="${b.h}" rx="5"/>`);
-    out.push(`<rect class="rb cb-${b.col}" width="${M.W}" height="4" rx="2"/><text class="nm" x="8" y="17">${esc(trunc(b.n, 20))}</text><text class="sb" x="8" y="30">${esc(trunc(((TYPES[t0] && TYPES[t0].tag) || t0) + (ip ? ' · ' + ip : ''), 27))}</text>`);
-    if (iss) out.push(`<circle class="i-${iss}" cx="${M.W - 9}" cy="9" r="4"/>`);
-    if (b.rowList.length) out.push(`<line class="sep" x1="0" x2="${M.W}" y1="${M.HEAD - 1}" y2="${M.HEAD - 1}"/>`);
+    const d = b.d, t0 = d.types[0], ip = firstIp(d), iss = IX.issueDev.get(b.n), W = b.w;
+    const cls = ['dev', b.role === 0 || b.role === 4 ? 'infra' : '', b.role === 3 ? 'pass' : '', b.dock ? 'dock' : '', UI.sel === b.n ? 'sel' : '', near && !near.has(b.n) ? 'unrel' : '', hits ? (hits.has(b.n) ? 'hitq' : 'dim') : ''].filter(Boolean).join(' ');
+    out.push(`<g class="${cls}" data-act="dev" data-dev="${esc(b.n)}" data-col="${b.role}" data-lcol="${b.col}" data-map="1" transform="translate(${b.x} ${b.y})">${o.style ? `<title>${esc(b.n + ' · ' + d.types.map(typeLabel).join(', ') + (ip ? ' · ' + ip : ''))}</title>` : ''}<rect class="bx" width="${W}" height="${b.h}" rx="5"/>`);
+    out.push(`<rect class="rb cb-${b.role}" width="${W}" height="4" rx="2"/>` + (b.dock ? `<text class="nm dk" x="8" y="15">${esc(trunc(b.n, Math.floor((W - 14) / 7.3)))}</text>`      // stuck adapter: its name only
+      : `<text class="nm" x="8" y="17">${esc(trunc(b.n, Math.min(20, Math.floor((W - 6) / 7.9))))}</text><text class="sb" x="8" y="30">${esc(trunc(((TYPES[t0] && TYPES[t0].tag) || t0) + (ip ? ' · ' + ip : ''), Math.min(27, Math.floor((W - 16) / 6))))}</text>`));
+    if (iss) out.push(`<circle class="i-${iss}" cx="${W - 9}" cy="9" r="4"/>`);
+    const hd = b.dock ? M.DHEAD : M.HEAD;
+    if (b.rowList.length) out.push(`<line class="sep" x1="0" x2="${W}" y1="${hd - 1}" y2="${hd - 1}"/>`);
     for (const r of b.rowList) {
       const right = r.side > 0, ry = r.y - b.y, ref = b.n + ':' + r.pn, lay = r.links.length ? r.links[0].type : layerOf(r.kind);
       const pc = UI.pend ? (UI.pend === ref ? ' pend' : pendOk(UI.pend, ref) ? ' can' : ' cant') : '';
-      const dot = r.links.length ? `<circle class="pf-${lay}" cx="${right ? M.W : 0}" cy="${ry}" r="2.6"/>` : `<circle class="free ps-${lay}" cx="${right ? M.W : 0}" cy="${ry}" r="2.8"/>`;
-      const row = `<text class="pt${IX.ports.has(ref) ? '' : ' bad'}${r.links.length ? '' : ' fr'}" x="${right ? M.W - 8 : 8}" y="${ry + 3.5}" text-anchor="${right ? 'end' : 'start'}">${esc(trunc(r.pn, 19))}</text>` + dot;
-      out.push(NET.editing && IX.ports.has(ref) ? `<g class="prt${pc}" data-act="port" data-ref="${esc(ref)}"><rect class="phit" x="${right ? M.W / 2 : -6}" y="${ry - M.ROW / 2}" width="${M.W / 2 + 6}" height="${M.ROW}"/>${row}</g>` : row);
+      const dot = r.links.length ? `<circle class="pf-${lay}" cx="${right ? W : 0}" cy="${ry}" r="${NET.editing ? 3.4 : 2.6}"/>` : `<circle class="free ps-${lay}" cx="${right ? W : 0}" cy="${ry}" r="${NET.editing ? 3.8 : 2.8}"/>`;      // editing: a bit bigger, to aim at with a trackpad
+      const lbl = r.pn;
+      const row = `<text class="pt${IX.ports.has(ref) ? '' : ' bad'}${r.links.length ? '' : ' fr'}" x="${right ? W - 8 : 8}" y="${ry + 3.5}" text-anchor="${right ? 'end' : 'start'}">${esc(trunc(lbl, Math.min(19, Math.floor((W - 12) / 6.3))))}</text>` + dot;
+      out.push(NET.editing && IX.ports.has(ref) ? `<g class="prt${pc}" data-act="port" data-ref="${esc(ref)}"><rect class="phit" x="${right ? W / 2 : -6}" y="${ry - M.ROW / 2}" width="${W / 2 + 6}" height="${M.ROW}"/>${row}</g>` : row);
     }
     out.push('</g>');
   }
-  if (o.style) out.push(svgScript(SVG_JS_PHYS, null));                // exported: tap to highlight, also inside the HTML report
+  if (o.style) {                                                   // exported: tap to highlight the same path, also inside the HTML report
+    const D = {}, gid = k => (k.bundle ? k.bundle.links[0].id : k.id), put = (key, r) => { if (r) D[key] = [[...new Set([...r.ks].map(gid))], [...r.devs]]; };
+    for (const n of L.box.keys()) put('d' + n, mapPath(L, n));
+    for (const k of L.links) if (k.id) put('l' + gid(k), mapPath(L, null, gid(k)));
+    out.push(svgScript(SVG_JS_PHYS, D));
+  }
   for (const t of placeTags(tags, [...L.box.values()])) out.push(`<g class="ltag${t.k.l.labeled ? '' : ' nolab'}" data-act="cable" data-id="${esc(t.k.id)}"><rect x="${t.x - t.w / 2}" y="${t.y - 8}" width="${t.w}" height="16" rx="2"/><text x="${t.x}" y="${t.y + 3.5}" text-anchor="middle">${esc(t.k.id)}</text></g>`);
   out.push('</svg>');
   return { svg: out.join(''), L };
@@ -1822,7 +1964,9 @@ function renderMap() {
     if (UI.center) { const n = UI.center; UI.center = null; centerOn(n); }
     return renderSelbar(v.L);
   }
-  const r = mapSvg({ scale: UI.fit ? 0 : UI.zoom, hits, gap: Math.min(MAP.COLGAP * 3, (avail / (UI.fit ? 1 : UI.zoom) - 2 * MAP.PADX - 5 * MAP.W) / 4) }), L = r.L;
+  const want = avail / (UI.fit ? 1 : UI.zoom), W0 = buildMap(want).W;
+  const scale = UI.fit ? 0 : UI.zoom === 1 && W0 > avail && W0 < avail * 1.3 ? avail / W0 : UI.zoom;      // a little too wide at actual size: shrink it (up to a fourth) rather than scroll sideways
+  const r = mapSvg({ scale, hits, avail: want }), L = r.L;
   LAYOUT = L;
   $('#map').innerHTML = r.svg;
   $('#map-hint').textContent = IX.names.length ? `${plural(L.box.size, 'device')} · ${plural(L.links.length, 'cable')}` + (hits ? ` · ${hits.size} ${hits.size === 1 ? 'match' : 'matches'}` : '') : 'No devices. Edit > + Device, or Data > Load example.';
@@ -1838,7 +1982,7 @@ function renderSelbar(L) {
     bar.innerHTML = `<span>Cable from <b class="mono">${esc(UI.pend)}</b>: tap the other port.</span><span class="sp"></span><button class="btn sm" data-act="map-bg">Cancel</button>`;
     return;
   }
-  if (UI.sel && L.box.has(UI.sel)) {
+  if (UI.sel && onMap(L, UI.sel)) {
     const n = UI.sel, d = S.devices[n], ls = L.links.filter(k => k.devs.includes(n));
     h = `<b class="mono">${esc(n)}</b><span class="mut">${L.byDev ? esc(reachText(n)) : esc(d.types.map(typeLabel).join(', ')) + ' · ' + plural(ls.length, 'cable')}</span>`;
   } else if (UI.selLink) {
@@ -1967,9 +2111,9 @@ function vlanSvg(o) {
 }
 /* Scripts carried by the exported SVG files (they run when the file is opened in a
    browser, and inside the HTML report). Plain ES5, no access to anything outside the SVG. */
-const SVG_JS_PHYS = "var cur=null;svg.addEventListener('click',function(e){var g=e.target.closest('[data-dev],[data-id]'),dv=g&&g.getAttribute('data-dev'),id=g&&!dv&&g.getAttribute('data-id'),k=dv?'d'+dv:id?'l'+id:null;if(k===cur)k=null;cur=k;svg.classList.toggle('has-sel',!!k);" +
-  "[].forEach.call(svg.querySelectorAll('.dev'),function(b){b.classList.toggle('sel',!!k&&!!dv&&b.getAttribute('data-dev')===dv);});" +
-  "[].forEach.call(svg.querySelectorAll('.lk'),function(l){var d=(l.getAttribute('data-d')||'').split('|');l.classList.toggle('hl',!!k&&(dv?d.indexOf(dv)>=0:l.getAttribute('data-id')===id));});});";
+const SVG_JS_PHYS = "var cur=null;svg.addEventListener('click',function(e){var g=e.target.closest('[data-dev],[data-id]'),dv=g&&g.getAttribute('data-dev'),id=g&&!dv&&g.getAttribute('data-id'),k=dv?'d'+dv:id?'l'+id:null;if(k===cur)k=null;cur=k;var r=k&&D[k];svg.classList.toggle('has-sel',!!r);" +
+  "[].forEach.call(svg.querySelectorAll('.dev'),function(b){var x=b.getAttribute('data-dev');b.classList.toggle('sel',!!r&&!!dv&&x===dv);b.classList.toggle('unrel',!!r&&r[1].indexOf(x)<0);});" +
+  "[].forEach.call(svg.querySelectorAll('.lk'),function(l){l.classList.toggle('hl',!!r&&r[0].indexOf(l.getAttribute('data-id'))>=0);});});";
 const SVG_JS_VLAN = "var cur=null,t=svg.querySelector('.vseltxt');svg.addEventListener('click',function(e){var g=e.target.closest('[data-dev]'),n=g&&g.getAttribute('data-dev');if(n===cur)n=null;cur=n;var r=n&&D[n];svg.classList.toggle('has-sel',!!r);if(t)t.textContent=r?r[4]:'';" +
   "[].forEach.call(svg.querySelectorAll('.vdev'),function(b){var x=b.getAttribute('data-dev');b.classList.toggle('sel',!!r&&x===n);b.classList.toggle('reach',!!r&&r[2].indexOf(x)>=0);b.classList.toggle('routed',!!r&&r[3].indexOf(x)>=0);});" +
   "[].forEach.call(svg.querySelectorAll('.vhead'),function(h){var v=h.getAttribute('data-v');h.classList.toggle('von',!!r&&r[0].indexOf(v)>=0);h.classList.toggle('vrt',!!r&&r[1].indexOf(v)>=0);h.classList.toggle('voff',!!r&&r[0].indexOf(v)<0&&r[1].indexOf(v)<0);});});";
@@ -2003,7 +2147,7 @@ function centerOn(name) {
   const b = LAYOUT && LAYOUT.box.get(name), w = $('#mapwrap'), svg = $('#map svg');
   if (!b || !svg) return;
   const k = svg.getBoundingClientRect().width / LAYOUT.W;
-  w.scrollLeft = Math.max(0, (b.x + MAP.W / 2) * k - w.clientWidth / 2);
+  w.scrollLeft = Math.max(0, (b.x + b.w / 2) * k - w.clientWidth / 2);
   w.scrollTop = Math.max(0, (b.y + b.h / 2) * k - w.clientHeight / 2);
 }
 
@@ -2417,7 +2561,7 @@ function wizDevice(o) {
   const w = {
     edit: cur ? o.edit : null, tpl: '', pattern: cur ? o.edit : src ? patternFrom(o.dup) : 'device-{nn}', qty: 1, addType: CAT.portTypes.rj45 ? 'rj45' : catKeys()[0] || '', addQty: 1,
     f: { types: src ? src.types.slice() : ['other'], model: src ? src.model : '', serial: cur ? cur.serial : '', project: src ? src.project : UI.project || '', owner: src ? src.owner : '',
-      location: src ? src.location : '', notes: src ? src.notes : '', admin: src ? src.admin : '', expectedPower: src ? src.expectedPower : 'none' },
+      location: src ? src.location : '', notes: src ? src.notes : '', admin: src ? src.admin : '', expectedPower: src ? src.expectedPower : 'none', mapSide: cur ? cur.mapSide || '' : '' },
     portsText: src ? portsToText(src.ports, true) : '', meta: {}, open: new Set()
   };
   if (src) for (const p of src.ports) w.meta[p.name] = { vlan: p.vlan || '', vlans: (p.vlans || []).join(', '), ip: cur ? p.ip || '' : '', mac: cur ? p.mac || '' : '', services: p.services || '', notes: p.notes || '' };
@@ -2449,7 +2593,7 @@ function wizDevice(o) {
     }
     return h;
   };
-  const fields = () => { const d = { types: w.f.types.length ? w.f.types.slice() : ['other'] }; for (const k of ['model', 'serial', 'project', 'owner', 'location', 'notes', 'admin']) d[k] = String(w.f[k] || '').trim(); d.expectedPower = w.f.expectedPower; return d; };
+  const fields = () => { const d = { types: w.f.types.length ? w.f.types.slice() : ['other'] }; for (const k of ['model', 'serial', 'project', 'owner', 'location', 'notes', 'admin']) d[k] = String(w.f[k] || '').trim(); d.expectedPower = w.f.expectedPower; if (w.f.mapSide) d.mapSide = w.f.mapSide; return d; };
   const build = () => parsePorts(w.portsText).map(p => {
     const m = w.meta[p.name] || {}, q = { name: p.name, kind: p.kind };
     if (p.virtual) q.virtual = true;
@@ -2519,7 +2663,8 @@ function wizDevice(o) {
       h += `<div id="w-prev">${prevHtml()}</div>`;
       h += '<p class="lbl">Device type (one or more)</p><div class="lays">' + Object.keys(TYPES).map(t => `<button class="lay${w.f.types.includes(t) ? ' on' : ''}" data-act="w-type" data-t="${t}" aria-pressed="${w.f.types.includes(t)}">${esc(TYPES[t].label)}</button>`).join('') + '</div>';
       h += '<div class="g2">' + fld('Project', inp('f|project', w.f.project, 'list="dl-proj"')) + fld('Owner', inp('f|owner', w.f.owner, 'list="dl-people" placeholder="jsmith"')) + fld('Location', inp('f|location', w.f.location)) + fld('Model', inp('f|model', w.f.model)) +
-        fld('Serial', inp('f|serial', w.f.serial)) + fld('Expected power', `<select data-f="f|expectedPower">${Object.keys(EXP).map(k => opt(k, EXP[k], w.f.expectedPower)).join('')}</select>`) + '</div>';
+        fld('Serial', inp('f|serial', w.f.serial)) + fld('Expected power', `<select data-f="f|expectedPower">${Object.keys(EXP).map(k => opt(k, EXP[k], w.f.expectedPower)).join('')}</select>`) +
+        fld('Map column', `<select data-f="f|mapSide">${opt('', 'Automatic', w.f.mapSide)}${Object.keys(MAPSIDE).map(k => opt(k, MAPSIDE[k], w.f.mapSide)).join('')}</select>`) + '</div>';
       h += fld('Admin page', inp('f|admin', w.f.admin, 'placeholder="http://{ip}"')) + fld('Notes', inp('f|notes', w.f.notes));
       h += '<h3>Ports</h3><div class="row">' + `<select class="grow" data-f="addType" aria-label="Port type">${catKeys().map(k => opt(k, k + ' · ' + CAT.portTypes[k].label, w.addType)).join('')}</select>` +
         `<input type="number" inputmode="numeric" min="1" max="96" data-f="addQty" value="${esc(w.addQty)}" style="width:76px" aria-label="How many"><button class="btn sm pri" data-act="w-add">Add</button></div>`;

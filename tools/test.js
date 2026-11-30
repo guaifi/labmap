@@ -98,7 +98,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const boot = await page.evaluate(() => ({ devs: document.querySelectorAll('svg.map .dev').length, links: [...document.querySelectorAll('svg.map .lk')].reduce((a, g) => a + (+g.dataset.n || 1), 0), bundles: document.querySelectorAll('svg.map .lk.bun').length, n: Object.keys(LAB.state.devices).length, l: LAB.state.links.length,
     err: !document.getElementById('err').hidden, scrollX: document.documentElement.scrollWidth > window.innerWidth + 1, issues: LAB.index.issues.map(i => i.level + ': ' + i.msg),
     col: Object.fromEntries(Object.keys(LAB.state.devices).map(n => [n, LAB.mapCol(n)])),
-    x: Object.fromEntries([...document.querySelectorAll('svg.map .dev')].map(g => [g.dataset.dev, g.getBoundingClientRect().x])) }));
+    x: Object.fromEntries([...document.querySelectorAll('svg.map .dev')].map(g => [g.dataset.dev, g.getBoundingClientRect().x])),
+    lcol: Object.fromEntries([...document.querySelectorAll('svg.map .dev')].map(g => [g.dataset.dev, +g.dataset.lcol])) }));
   ok(boot.devs === boot.n && boot.n >= 60 && boot.n <= 90, 'example drawn: ' + boot.devs + ' boxes for ' + boot.n + ' devices');
   ok(boot.links === boot.l && boot.l > 150, 'every cable drawn: ' + boot.l + ' cables (' + boot.bundles + ' groups of parallel cables drawn as one)');
   ok(!boot.err && !boot.scrollX, 'no error banner and no horizontal overflow at 390 px');
@@ -107,10 +108,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const cols = [0, 1, 2, 3, 4].map(c => Object.keys(boot.col).filter(n => boot.col[n] === c));
   console.log('     columns: ' + cols.map(c => c.length).join(' / '));
   ok(['wall-1', 'ups-1', 'strip-1', 'pdu-1'].every(n => boot.col[n] === 0) && ['sw-lab-1', 'server-lab'].every(n => boot.col[n] === 4) && boot.col['psu-01'] === 1 && boot.col['board-01'] === 2 && boot.col['unit-01'] === 2 && boot.col['usbserial-01'] === 3, 'map columns: power, supplies, devices, adapters, network');
-  const maxX = c => Math.max(...cols[c].map(n => boot.x[n])), minX = c => Math.min(...cols[c].map(n => boot.x[n]));
-  ok([0, 1, 2, 3].every(c => maxX(c) < minX(c + 1)), 'each column is drawn left of the next one');
+  const lcols = [0, 1, 2, 3, 4, 5].map(c => Object.keys(boot.lcol).filter(n => boot.lcol[n] === c)).filter(c => c.length);
+  const maxX = c => Math.max(...lcols[c].map(n => boot.x[n])), minX = c => Math.min(...lcols[c].map(n => boot.x[n]));
+  ok(lcols.length >= 5 && lcols.slice(1).every((c, i) => maxX(i) < minX(i + 1)), 'each map column is drawn left of the next one (computers and devices split, ' + lcols.length + ' columns)');
+  /* crossings counted between columns: adapters chained on a device now count against the hubs they go to */
   const mq = await page.evaluate(() => { const cr = LAB.mapCrossings(); LAB.ui.sel = 'sw-lab-1'; LAB.refreshAll(); const rs = [...document.querySelectorAll('svg.map .ltag rect')].map(e => e.getBBox()); let n = 0; for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) { const a = rs[i], c = rs[j]; if (a.x < c.x + c.width && c.x < a.x + a.width && a.y < c.y + c.height && c.y < a.y + a.height) n++; } LAB.ui.sel = null; LAB.refreshAll(); return { cr, tags: rs.length, over: n }; });
-  ok(mq.cr <= 85 && mq.tags >= 20 && mq.over === 0, 'map: devices reordered to cross fewer cables (' + mq.cr + ' crossings); the ' + mq.tags + ' cable tags of a switch do not overlap');
+  ok(mq.cr <= 130 && mq.tags >= 20 && mq.over === 0, 'map: devices reordered to cross fewer cables (' + mq.cr + ' crossings); the ' + mq.tags + ' cable tags of a switch do not overlap');
 
   console.log('2. Routes and power');
   const routes = await page.evaluate(() => {
@@ -658,8 +661,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const desk = await open(base + '/index.html#ips', { viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
   await loadExample(desk);
   ok(await desk.evaluate(() => LAB.ui.tab === 'ips' && document.querySelectorAll('.ipg .ipc').length === 256), 'the page honours #ips');
-  const wide = await desk.evaluate(() => { LAB.ui.fit = false; LAB.ui.zoom = 1; LAB.setTab('map'); const w = document.getElementById('mapwrap'); return { fill: w.scrollWidth <= w.clientWidth + 1 && document.querySelector('#map svg').getBoundingClientRect().width >= w.clientWidth - 40, wrap: w.clientWidth }; });
-  ok(wide.fill && wide.wrap > 1200, 'on a wide screen the map takes the whole width at actual size (' + wide.wrap + ' px)');
+  const wide = await desk.evaluate(() => { LAB.ui.fit = false; LAB.ui.zoom = 1; LAB.setTab('map'); const w = document.getElementById('mapwrap'); return { fill: document.querySelector('#map svg').getBoundingClientRect().width >= w.clientWidth - 40, wrap: w.clientWidth }; });
+  ok(wide.fill && wide.wrap > 1200, 'on a wide screen the map takes the whole width at actual size (' + wide.wrap + ' px; wider maps scroll)');
   await desk.evaluate(() => LAB.setTab('ips'));
   await desk.evaluate(() => { LAB.ui.fit = true; LAB.setTab('map'); });
   await desk.screenshot({ path: path.join(SHOTS, 'map-full.png'), fullPage: true });
@@ -708,6 +711,45 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(/^3 cables\s*dev-a:p1…p3 ↔ dev-b:q1…q3/.test(bun.sel.bar) && bun.sel.hl && bun.sel.tag === 'N-001…N-003', 'tapping a group selects it: "3 cables dev-a:p1…p3 ↔ dev-b:q1…q3", with its ids', bun.sel.bar);
   ok(bun.unrel === 'dev-b,dev-d', 'with a device selected, the boxes it is not connected to fade', bun.unrel);
   ok(bun.hov.svg && bun.hov.hl === 'N-008', 'on a computer, the pointer over a device highlights its cables', JSON.stringify(bun.hov));
+  /* computers and devices: a hub and an adapter chained on the PC, the path lit through them, a bus cabled crossed */
+  const armY = ['format: 1', 'vlans: {}', 'devices:',
+    '  pc-1:', '    types: [pc]', '    ports:', '      - { name: usb1, kind: usb }',
+    '  hub-1:', '    types: [hub]', '    ports:', '      - { name: up, kind: usb }', '      - { name: p1, kind: usb }', '      - { name: p2, kind: usb }', '      - { name: ac-in, kind: ac-in }',
+    '  wall-1:', '    types: [wall]', '    ports:', '      - { name: out1, kind: ac-out }',
+    '  ser-1:', '    types: [adapter]', '    model: USB-serial', '    ports:', '      - { name: usb1, kind: usb }', '      - { name: tx, kind: uart }',
+    '  brd-1:', '    types: [board]', '    ports:', '      - { name: uart0, kind: uart }', '      - { name: eth1, kind: rj45 }', '      - { name: eth2, kind: rj45 }', '      - { name: spare, kind: rj45 }', '      - { name: eth3, kind: rj45 }', '      - { name: usbc, kind: usb }',
+    '  sw-1:', '    types: [switch]', '    ports:', '      - { name: g1, kind: rj45 }', '      - { name: g2, kind: rj45 }', '      - { name: g3, kind: rj45 }',
+    'links:', '  - { id: U-001, type: usb, a: "pc-1:usb1", b: "hub-1:up" }', '  - { id: U-002, type: usb, a: "ser-1:usb1", b: "hub-1:p1" }', '  - { id: S-001, type: serial, a: "ser-1:tx", b: "brd-1:uart0" }', '  - { id: U-003, type: usb, a: "hub-1:p2", b: "brd-1:usbc" }', '  - { id: P-001, type: power, a: "wall-1:out1", b: "hub-1:ac-in" }',
+    '  - { id: N-001, type: net, a: "brd-1:eth1", b: "sw-1:g3" }', '  - { id: N-002, type: net, a: "brd-1:eth2", b: "sw-1:g1" }', '  - { id: N-003, type: net, a: "brd-1:eth3", b: "sw-1:g2" }'].join('\n');
+  const arm = await desk.evaluate(y => {
+    const st = LAB.parseYaml(y); st.catalog = JSON.parse(JSON.stringify(LAB.state.catalog)); LAB.load(st); LAB.ui.view = 'phys'; LAB.ui.sel = null; LAB.ui.selLink = null; LAB.setTab('map');
+    const box = n => document.querySelector(`svg.map .dev[data-dev="${n}"]`), tr = n => box(n).getAttribute('transform').match(/[\d.]+/g).map(Number);
+    const pc = tr('pc-1'), hub = tr('hub-1'), ser = tr('ser-1'), brd = tr('brd-1'), wd = n => box(n).querySelector('.bx').getBBox().width;
+    const rowY = (n, p) => { const t = [...box(n).querySelectorAll('.pt')].find(x => x.textContent.split(' ')[0] === p); return t && tr(n)[1] + +t.getAttribute('y') - 3.5; };
+    const r = { chain: hub[0] > pc[0] + wd('pc-1') && Math.abs(hub[1] + 10 - rowY('pc-1', 'usb1')) < 2 && ser[0] > hub[0] + wd('hub-1') && brd[0] > ser[0] + wd('ser-1'),
+      dutLeft: [...box('brd-1').querySelectorAll('.pt')].find(t => t.textContent === 'uart0').getAttribute('text-anchor') === 'start',
+      dock: (() => { const ab = box('ser-1').querySelector('.bx').getBBox(), rows = [...box('hub-1').querySelectorAll('.pt')].map(t => ({ n: t.textContent, y: hub[1] + +t.getAttribute('y') - 3.5 }));
+      const p1 = rows.find(r => r.n === 'p1'), clash = rows.filter(r => r !== p1 && r.y > ser[1] - 7 && r.y < ser[1] + ab.height + 7);
+      return box('ser-1').classList.contains('dock') && Math.abs(ser[1] + 10 - p1.y) < 2 && !clash.length; })(),
+      power: (() => { const t = [...box('hub-1').querySelectorAll('.pt')].find(x => x.textContent === 'ac-in'), d = document.querySelector('svg.map .lk[data-id="P-001"] .v').getAttribute('d').match(/-?[\d.]+/g).map(Number);
+        return !!t && t.getAttribute('text-anchor') === 'start' && getComputedStyle(document.querySelector('svg.map .lk[data-id="P-001"]')).display !== 'none' && [d[0], d[d.length - 2]].some(x => Math.abs(x - hub[0]) < 1); })(),
+      cols: [...document.querySelectorAll('svg.map .cap')].map(t => t.textContent).join(),
+      bus: [...document.querySelectorAll('svg.map .lk.bun')].map(g => g.dataset.id + 'x' + g.dataset.n).join() };
+    box('brd-1').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    r.hl = [...document.querySelectorAll('svg.map .lk.hl')].map(l => l.dataset.id).sort().join();
+    LAB.ui.sel = null; LAB.ui.selLink = 'N-002'; LAB.refreshAll(); r.bar = document.getElementById('selbar').textContent;
+    LAB.ui.selLink = null; LAB.refreshAll();
+    r.exp = /"dbrd-1":\[\["[^\]]*U-001/.test(LAB.exportMapSvg());
+    LAB.state.devices['brd-1'].mapSide = 'computers'; LAB.refreshAll(); r.side = tr('brd-1')[0] === tr('pc-1')[0];
+    return r;
+  }, armY);
+  ok(arm.chain && arm.dutLeft && arm.cols === 'Power,Supplies,Computers,Devices,Network', 'computers and devices in two columns: PC, its hub stuck on its port, the USB-serial on the hub port, then the DUT, its cables in on its left; no adapters column is left', arm.cols);
+  ok(arm.dock, 'the hub\'s other ports move down to make room for the adapter');
+  ok(arm.power, 'power into a chained hub is drawn, into its left side (behind the computer)');
+  ok(arm.side, 'a device can be put in the computers column by hand (mapSide)');
+  ok(arm.bus === 'N-001x3' && /eth1→g3, eth2→g1, eth3→g2/.test(arm.bar), 'consecutive ports (a port with no cable in between does not count) to consecutive ports in another order are one bus; its bar lists the order', arm.bar);
+  ok(arm.hl === 'N-001,S-001,U-001,U-002,U-003', 'tapping a device lights its cables and on through the adapter and the hub to the computer (in the exported SVG too)', arm.hl);
+  ok(arm.exp, 'the exported SVG carries the same paths');
   await desk.evaluate(() => { LAB.ui.user = 'test'; });
   await desk.click('#b-edit');
   await desk.evaluate(() => LAB.setTab('data'));

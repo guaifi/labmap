@@ -4,9 +4,12 @@ Living documentation for a lab, office or home network: devices, ports, cables, 
 IP addresses, on a map anyone on the network can open. One web page, one small Python
 server, plain YAML files. Nothing to install besides Python 3.7+.
 
-- **Physical map**: power on one side, network on the other, devices and adapters in the
-  middle. Parallel cables between consecutive ports are drawn as one. In edit mode, tap
-  a port and then another to connect them.
+- **Physical map**: power on one side, network on the other; in the middle the computers,
+  with their hubs and adapters chained as on the bench (PC, hub, USB-serial), and the
+  devices they work on, with the cables from one to the other. Cables between
+  consecutive ports are drawn as one, in any order. Tapping a device lights its cables
+  and on through adapters and hubs to the other end. In edit mode, tap a port and then
+  another to connect them.
 - **VLAN map**: one column per VLAN with its members, deduced from cables and switch
   ports. Tap a device to see the VLANs it is in and which devices it reaches.
 - **Device sheet**: ports, power chain, what goes down if an outlet is switched off,
