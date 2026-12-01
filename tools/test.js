@@ -726,15 +726,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const box = n => document.querySelector(`svg.map .dev[data-dev="${n}"]`), tr = n => box(n).getAttribute('transform').match(/[\d.]+/g).map(Number);
     const pc = tr('pc-1'), hub = tr('hub-1'), ser = tr('ser-1'), brd = tr('brd-1'), wd = n => box(n).querySelector('.bx').getBBox().width;
     const rowY = (n, p) => { const t = [...box(n).querySelectorAll('.pt')].find(x => x.textContent.split(' ')[0] === p); return t && tr(n)[1] + +t.getAttribute('y') - 3.5; };
-    const r = { chain: hub[0] > pc[0] + wd('pc-1') && Math.abs(hub[1] + 10 - rowY('pc-1', 'usb1')) < 2 && ser[0] > hub[0] + wd('hub-1') && brd[0] > ser[0] + wd('ser-1'),
+    const r = { chain: hub[0] > pc[0] + wd('pc-1') && Math.abs(rowY('hub-1', 'up') - rowY('pc-1', 'usb1')) < 1 && ser[0] > hub[0] + wd('hub-1') && brd[0] > ser[0] + wd('ser-1'),
       dutLeft: [...box('brd-1').querySelectorAll('.pt')].find(t => t.textContent === 'uart0').getAttribute('text-anchor') === 'start',
       dock: (() => { const ab = box('ser-1').querySelector('.bx').getBBox(), rows = [...box('hub-1').querySelectorAll('.pt')].map(t => ({ n: t.textContent, y: hub[1] + +t.getAttribute('y') - 3.5 }));
-      const p1 = rows.find(r => r.n === 'p1'), clash = rows.filter(r => r !== p1 && r.y > ser[1] - 7 && r.y < ser[1] + ab.height + 7);
-      return box('ser-1').classList.contains('dock') && Math.abs(ser[1] + 10 - p1.y) < 2 && !clash.length; })(),
+      const p1 = rows.find(r => r.n === 'p1'), clash = rows.filter(r => r !== p1 && r.n !== 'up' && r.y > ser[1] - 7 && r.y < ser[1] + ab.height + 7);
+      return box('ser-1').classList.contains('dock') && Math.abs(rowY('ser-1', 'usb1') - p1.y) < 1 && !clash.length; })(),
+      upRow: [...box('hub-1').querySelectorAll('.pt')].some(t => t.textContent === 'up' && t.getAttribute('text-anchor') === 'start'),
       power: (() => { const t = [...box('hub-1').querySelectorAll('.pt')].find(x => x.textContent === 'ac-in'), d = document.querySelector('svg.map .lk[data-id="P-001"] .v').getAttribute('d').match(/-?[\d.]+/g).map(Number);
         return !!t && t.getAttribute('text-anchor') === 'start' && getComputedStyle(document.querySelector('svg.map .lk[data-id="P-001"]')).display !== 'none' && [d[0], d[d.length - 2]].some(x => Math.abs(x - hub[0]) < 1); })(),
       cols: [...document.querySelectorAll('svg.map .cap')].map(t => t.textContent).join(),
       bus: [...document.querySelectorAll('svg.map .lk.bun')].map(g => g.dataset.id + 'x' + g.dataset.n).join() };
+    document.querySelector('svg.map .lk[data-id="U-001"] .hit').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    r.upSel = /^U-001/.test(document.getElementById('selbar').textContent) && [...document.querySelectorAll('svg.map .ltag text')].some(t => t.textContent === 'U-001');
+    LAB.ui.selLink = null; LAB.refreshAll();
     box('brd-1').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     r.hl = [...document.querySelectorAll('svg.map .lk.hl')].map(l => l.dataset.id).sort().join();
     LAB.ui.sel = null; LAB.ui.selLink = 'N-002'; LAB.refreshAll(); r.bar = document.getElementById('selbar').textContent;
@@ -745,6 +749,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }, armY);
   ok(arm.chain && arm.dutLeft && arm.cols === 'Power,Supplies,Computers,Devices,Network', 'computers and devices in two columns: PC, its hub stuck on its port, the USB-serial on the hub port, then the DUT, its cables in on its left; no adapters column is left', arm.cols);
   ok(arm.dock, 'the hub\'s other ports move down to make room for the adapter');
+  ok(arm.upRow && arm.upSel, 'a chained hub still shows its up port (facing the computer), and the short cable to it can be tapped: it shows its id');
   ok(arm.power, 'power into a chained hub is drawn, into its left side (behind the computer)');
   ok(arm.side, 'a device can be put in the computers column by hand (mapSide)');
   ok(arm.bus === 'N-001x3' && /eth1→g3, eth2→g1, eth3→g2/.test(arm.bar), 'consecutive ports (a port with no cable in between does not count) to consecutive ports in another order are one bus; its bar lists the order', arm.bar);

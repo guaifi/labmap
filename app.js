@@ -1439,7 +1439,7 @@ function undo() { if (!UNDO) return; const u = UNDO; if (replaceState(normalize(
 /* ---------------------------------------------------------------------------
    13. UI state (the only thing that does not live in S) and shared pieces
    --------------------------------------------------------------------------- */
-const MAP = { MAINGAP: 140, NETGAP: 90, MINGAP: 28, DGAP: 10, DHEAD: 20, W: 164, HEAD: 36, ROW: 15, GAPY: 10, BAND: 24, COLGAP: 56, PADX: 28, TOP: 24 };
+const MAP = { MAINGAP: 140, NETGAP: 90, MINGAP: 28, DGAP: 14, DHEAD: 20, W: 164, HEAD: 36, ROW: 15, GAPY: 10, BAND: 24, COLGAP: 56, PADX: 28, TOP: 24 };
 const UI = { view: 'phys', pend: null, tab: 'map', layers: {}, project: '', q: '', fit: false, zoom: 1, sel: null, selLink: null, vlan: '', ipBlock: null, dq: '', dtype: '', cq: '', clayer: '', logN: 40, lastWho: '', center: null, user: '' };
 for (const k of LAYER_KEYS) UI.layers[k] = true;
 let LAYOUT = null;      // last map layout (to centre on a device)
@@ -1662,8 +1662,9 @@ function layout(avail) {
     const t0 = b.d.types[0], ip = firstIp(b.d);
     let w = Math.min(20, b.n.length) * (b.dock ? 7.3 : 7.9) + 18;
     if (!b.dock) w = Math.max(w, (((TYPES[t0] && TYPES[t0].tag) || t0) + (ip ? ' · ' + ip : '')).length * 6 + 20);
-    for (const r of b.rows.values()) { if (b.dock && r.pn === b.dock.row) continue; w = Math.max(w, Math.min(19, r.pn.length) * 6.3 + 20); }
-    return w;
+    let longest = 0;
+    for (const r of b.rows.values()) if (!(b.dock && r.pn === b.dock.row)) longest = Math.max(longest, Math.min(19, r.pn.length));
+    return Math.max(w, longest * 6.3 + 20 + (b.dock ? Math.min(19, b.dock.row.length) * 6.3 + 12 : 0));      // a chained box: its plugged port shares the first line
   };
   const fit = (bs, lo, hi) => Math.round(Math.max(lo, Math.min(hi, Math.max(0, ...bs.map(need)))));
   const colOf = c => [...box.values()].filter(b => b.col === c && !b.dock);
@@ -1671,8 +1672,8 @@ function layout(avail) {
   bw[1] = bw[0];
   for (const b of box.values()) b.w = b.dock ? DW : bw[b.col];
   for (const b of [...box.values()].sort((p, q) => q.depth - p.depth)) {
-    for (const a of docks.get(b.n) || []) Object.assign(b.rows.get(a.dock.at), { hgt: Math.max(M.ROW, a.h + 5), pre: 4 });
-    if (b.dock) { b.h = M.DHEAD + rowsH(b) + (b.rows.size > 1 ? 4 : 0); }
+    for (const a of docks.get(b.n) || []) Object.assign(b.rows.get(a.dock.at), { hgt: Math.max(M.ROW, a.h - M.DHEAD + 5), pre: M.DHEAD + 4 });      // its name above the port line, its other ports below
+    if (b.dock) { b.h = M.DHEAD + Math.max(M.ROW, rowsH(b)) + 4; }
     else b.h = M.HEAD + rowsH(b) + (b.rows.size ? 6 : 0);
   }
   const deep = c => Math.max(0, ...[...box.values()].filter(b => b.col === c).map(b => b.depth)), ext = d => d * (M.DGAP + DW);
@@ -1749,10 +1750,10 @@ function layout(avail) {
       let t = 0, top = M.HEAD;
       if (b.dock) {
         const H = box.get(b.dock.host), hy = H.rows.get(b.dock.at).y;
-        b.x = b.dir > 0 ? H.x + H.w + M.DGAP : H.x - M.DGAP - b.w; b.y = Math.round(hy - M.DHEAD / 2); top = M.DHEAD;
-        b.rows.get(b.dock.row).y = hy;
+        b.x = b.dir > 0 ? H.x + H.w + M.DGAP : H.x - M.DGAP - b.w; b.y = Math.round(hy - M.DHEAD - M.ROW / 2 - 2); top = M.DHEAD;
       }
       for (const r of rows) { t += r.pre || 0; r.y = b.y + top + t + M.ROW / 2 + 2; t += r.hgt || M.ROW; }
+      if (b.dock) { const dr = b.rows.get(b.dock.row); dr.y = b.y + top + M.ROW / 2 + 2; dr.side = -b.dir; rows.push(dr); }      // the port it is plugged by: on the first line, facing the device
       b.rowList = rows;
     }
     for (const k of links) {
@@ -1922,7 +1923,7 @@ function mapSvg(o) {
     const hl = path && path.ks.has(k);
     const dim = hits && !hits.has(k.devs[0]) && !hits.has(k.devs[1]);
     out.push(`<g class="lk ln-${k.type}${k.far ? ' far' : ''}${hl ? ' hl' : ''}${dim ? ' dim' : ''}" data-act="cable" data-id="${esc(k.id)}" data-d="${esc(k.devs.join('|'))}">${o.style ? `<title>${esc(k.id + ': ' + k.a + ' ↔ ' + k.b)}</title>` : ''}<path class="v" d="${k.d}"/><path class="hit" d="${k.d}"/></g>`);
-    if (hl && k.id && !k.dock) tags.push(k);      // the short piece into a stuck adapter: no room for a tag
+    if (hl && k.id) tags.push(k);
   }
   for (const b of L.box.values()) {
     const d = b.d, t0 = d.types[0], ip = firstIp(d), iss = IX.issueDev.get(b.n), W = b.w;
